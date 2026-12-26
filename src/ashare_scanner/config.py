@@ -25,6 +25,8 @@ class DataConfig:
     benchmark_secid: str = "1.000300"
     benchmark_name: str = "CSI300"
     force_refresh: bool = False
+    research_enabled: bool = True
+    research_timeout_seconds: float = 600.0
     fund_flow_enabled: bool = True
     fund_flow_max_workers: int = 2
     fund_flow_max_candidates: int = 120
@@ -89,6 +91,8 @@ class AppConfig:
     backtest: BacktestConfig = field(default_factory=BacktestConfig)
 
     def validate(self) -> None:
+        if self.data.research_timeout_seconds <= 0 or self.data.max_retries < 1:
+            raise ValueError("Research time budget and HTTP attempts must be positive.")
         if self.data.fqt != 1:
             raise ValueError("This project only accepts fqt=1 (forward-adjusted) stock data.")
         if self.data.min_history_bars < 120:
@@ -158,6 +162,15 @@ class AppConfig:
         ):
             if not 0 < value <= 1:
                 raise ValueError(f"{name} must be in (0, 1].")
+        if not 0 <= self.strategy.chip_max_distribution_days_5 <= 5:
+            raise ValueError("chip_max_distribution_days_5 must be between 0 and 5.")
+        if self.strategy.watchlist_ttl_sessions < 0:
+            raise ValueError("watchlist_ttl_sessions must not be negative.")
+        if not all(0 <= value <= 100 for value in (
+            self.strategy.chip_min_low_zone_share_pct,
+            self.strategy.chip_rebound_min_low_zone_share_pct,
+        )):
+            raise ValueError("Low zone percentages must be between 0 and 100.")
         if self.backtest.horizon_sessions < 1:
             raise ValueError("horizon_sessions must be positive.")
 

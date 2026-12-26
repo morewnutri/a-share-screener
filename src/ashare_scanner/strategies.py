@@ -164,12 +164,12 @@ def add_factor_scores(frame: pd.DataFrame) -> pd.DataFrame:
     prior_decline = result["adaptive_pre_base_decline_60_pct"]
     result["chip_score_context"] = (
         (drawdown <= -20).astype(int) * 6
-        + drawdown.between(-20, -8, inclusive="left").astype(int) * 4
+        + drawdown.between(-20, -8, inclusive="right").astype(int) * 4
         + (position <= 0.40).astype(int) * 5
         + position.between(0.40, 0.75, inclusive="right").astype(int) * 3
         + position.between(0.75, 0.88, inclusive="right").astype(int)
         + (prior_decline <= -12).astype(int) * 4
-        + prior_decline.between(-12, -5, inclusive="left").astype(int) * 2
+        + prior_decline.between(-12, -5, inclusive="right").astype(int) * 2
     ).clip(upper=15)
 
     result["chip_score_launch"] = (
@@ -259,26 +259,22 @@ def signal_funnels(
             | strong_visible_peak
         )
         & (frame["chip_peak_position"] <= strategy_config.chip_max_peak_position)
+        & (frame["chip_low_zone_share_pct"] >= strategy_config.chip_min_low_zone_share_pct)
         & (
             frame["chip_peak_band_share_pct"]
             >= strategy_config.chip_min_peak_band_share_pct
         )
     )
     risk_ok = (
-        (frame["distribution_day_count_5"] <= strategy_config.chip_max_distribution_days_5 + 1)
-        & ~(
-            (frame["breakout_failed_fast"] == 1)
-            & (frame["distance_from_adaptive_base_high_pct"] < -8)
-        )
+        (frame["distribution_day_count_5"] <= strategy_config.chip_max_distribution_days_5)
+        & (frame["breakout_failed_fast"] == 0)
+        & (frame["breakout_stall_distribution"] == 0)
     )
-    recent_base = frame["adaptive_base_offset"] <= 8
-    early_launch_evidence = (frame["adaptive_launch_price_action"] == 1) | (
-        recent_base
-        & (frame["return_5d_pct"] >= 3)
-        & (frame["adaptive_trend_votes"] >= 2)
-    )
+    recent_base = frame["adaptive_base_offset"].between(0, 8, inclusive="left")
+    early_launch_evidence = recent_base & (frame["adaptive_launch_price_action"] == 1)
     ready_position = (
         recent_base
+        & (frame["adaptive_ready_price_action"] == 1)
         & ~early_launch_evidence
         & frame["chip_peak_distance_pct"].between(
             -12,
@@ -305,46 +301,29 @@ def signal_funnels(
     )
     rebound_platform = (
         frame["adaptive_base_high"].notna()
-        & (frame["adaptive_base_offset"] >= 8)
+        & frame["adaptive_base_offset"].between(8, 30)
         & (frame["adaptive_base_width_pct"] <= strategy_config.chip_rebound_max_base_width_pct)
         & (frame["adaptive_base_return_pct"].abs() <= 25)
     )
     rebound_chip_peak = (
         (frame["chip_70_width_pct"] <= strategy_config.chip_rebound_max_70_width_pct)
         & (frame["chip_peak_position"] <= strategy_config.chip_rebound_max_peak_position)
+        & (frame["chip_low_zone_share_pct"] >= strategy_config.chip_rebound_min_low_zone_share_pct)
         & (
             frame["chip_peak_band_share_pct"]
             >= strategy_config.chip_rebound_min_peak_band_share_pct
         )
     )
     rebound_move = (
-        (
-            (frame["adaptive_rebound_price_action"] == 1)
-            | (
-                (frame["adaptive_base_offset"] >= 8)
-                & (
-                    frame["return_5d_pct"]
-                    >= strategy_config.chip_rebound_min_return_5d_pct
-                )
-                & (frame["adaptive_trend_votes"] >= 2)
-            )
-        )
+        (frame["adaptive_rebound_price_action"] == 1)
+        & (frame["return_20d_pct"] > 0)
+        & (frame["return_5d_pct"] >= strategy_config.chip_rebound_min_return_5d_pct)
         & frame["chip_peak_distance_pct"].between(
             -10,
             strategy_config.chip_rebound_max_peak_distance_pct,
             inclusive="both",
         )
         & (frame["return_20d_pct"] <= strategy_config.chip_rebound_max_return_20d_pct)
-    )
-    rebound_risk_ok = (
-        (
-            frame["distribution_day_count_5"]
-            <= strategy_config.chip_max_distribution_days_5 + 1
-        )
-        & ~(
-            (frame["breakout_failed_fast"] == 1)
-            & (frame["distance_from_adaptive_base_high_pct"] < -10)
-        )
     )
     return {
         "chip_base_ready": common
@@ -378,7 +357,7 @@ def signal_funnels(
             ("rebound_location", rebound_location),
             ("recent_historical_platform", rebound_platform),
             ("rebound_chip_peak", rebound_chip_peak),
-            ("rebound_risk_control", rebound_risk_ok),
+            ("rebound_risk_control", risk_ok),
             ("post_platform_rebound", rebound_move),
             (
                 "chip_base_rebound_score",
@@ -466,13 +445,23 @@ def screening_diagnostics(
     return pd.DataFrame(funnel_rows), near_misses
 
 
+def score_signals(
+    frame: pd.DataFrame, data_config: DataConfig, strategy_config: StrategyConfig
+) -> tuple[pd.DataFrame, Mapping[str, pd.Series]]:
+    scored = add_factor_scores(frame)
+    masks = signal_masks(scored, data_config, strategy_config)
+    # Keep the best hypothetical score only for near misses.
+    for name, mask in masks.items():
+        scored.loc[mask, "score_total"] = scored.loc[mask, f"{name}_score"]
+    return scored, masks
+
+
 def apply_strategies(
     frame: pd.DataFrame,
     data_config: DataConfig,
     strategy_config: StrategyConfig,
 ) -> tuple[pd.DataFrame, dict[str, pd.DataFrame]]:
-    scored = add_factor_scores(frame)
-    masks = signal_masks(scored, data_config, strategy_config)
+    scored, masks = score_signals(frame, data_config, strategy_config)
     outputs: dict[str, pd.DataFrame] = {}
     for signal in SIGNAL_ORDER:
         selected = scored.loc[masks[signal]].copy()
@@ -483,8 +472,8 @@ def apply_strategies(
             "chip_base_rebound": "chip_base_rebound_score",
         }[signal]
         selected = selected.sort_values(
-            [model_score, "chip_peak_band_share_pct", "amount_ma20_prev"],
-            ascending=[False, False, False],
+            [model_score, "chip_peak_band_share_pct", "amount_ma20_prev", "code"],
+            ascending=[False, False, False, True],
         ).reset_index(drop=True)
         selected["rank"] = np.arange(1, len(selected) + 1)
         outputs[signal] = selected

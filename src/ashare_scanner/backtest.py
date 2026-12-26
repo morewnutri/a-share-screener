@@ -12,7 +12,7 @@ import pandas as pd
 from .cache import HistoryCache, UniverseCache, atomic_write_csv, atomic_write_json
 from .config import AppConfig
 from .indicators import compute_indicators
-from .strategies import SIGNAL_ORDER, add_factor_scores, add_relative_strength, signal_masks
+from .strategies import SIGNAL_ORDER, add_relative_strength, score_signals
 
 
 LOGGER = logging.getLogger(__name__)
@@ -116,8 +116,11 @@ class Backtester:
         panel["benchmark_return_20d_pct"] = panel["date"].map(benchmark["return_20d_pct"])
         panel["benchmark_return_60d_pct"] = panel["date"].map(benchmark["return_60d_pct"])
         panel = add_relative_strength(panel)
-        panel = add_factor_scores(panel)
-        masks = signal_masks(panel, self.config.data, self.config.strategy)
+        risk = (benchmark["close"] >= benchmark["ma20"] * 0.97) & (
+            benchmark["return_20d_pct"] > -8
+        )
+        panel["benchmark_risk_ok"] = panel["date"].map(risk.astype(int)).fillna(0)
+        panel, masks = score_signals(panel, self.config.data, self.config.strategy)
         for signal_name in SIGNAL_ORDER:
             panel[signal_name] = masks[signal_name]
         panel["any_signal"] = panel[list(SIGNAL_ORDER)].any(axis=1)
@@ -174,7 +177,10 @@ class Backtester:
                 "precision": round(float(wins.sum() / mask.sum()), 4) if mask.sum() else None,
             }
 
-        ranked_signals = panel.loc[signals].copy()
+        ranked_signals = panel.loc[signals].sort_values(
+            ["date", "score_total", "chip_peak_band_share_pct", "amount_ma20_prev", "code"],
+            ascending=[True, False, False, False, True],
+        ).copy()
         ranked_signals["daily_rank"] = ranked_signals.groupby("date")["score_total"].rank(
             method="first", ascending=False
         )

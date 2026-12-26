@@ -27,6 +27,7 @@ from .fund_flow import (
 )
 from .http import HttpClient
 from .indicators import compute_indicators, latest_snapshot
+from .research import publish_research
 from .reference import PRIMARY_ACCEPTANCE_CODES, REFERENCE_CODES, REFERENCE_STOCKS
 from .state import TRANSITION_COLUMNS, read_active_watchlist, update_watchlist
 from .strategies import (
@@ -56,7 +57,7 @@ class DailyScanner:
         fund_flow_http = HttpClient(
             config.data.fund_flow_request_timeout,
             1,
-            config.data.request_min_interval_seconds,
+            max(config.data.request_min_interval_seconds, config.data.fund_flow_request_pause_seconds),
         )
         self.fund_flow_source = EastmoneyDataSource(fund_flow_http, config.data.fqt)
         self.history_cache = HistoryCache(
@@ -114,7 +115,7 @@ class DailyScanner:
         indicators["date"] = pd.to_datetime(indicators["date"])
         indicators["benchmark_return_20d_pct"] = indicators["date"].map(benchmark_map20)
         indicators["benchmark_return_60d_pct"] = indicators["date"].map(benchmark_map60)
-        indicators["benchmark_risk_ok"] = indicators["date"].map(benchmark_risk_map).fillna(1)
+        indicators["benchmark_risk_ok"] = indicators["date"].map(benchmark_risk_map).fillna(0)
         context_columns = [
             column
             for column in (
@@ -222,6 +223,9 @@ class DailyScanner:
         atomic_write_csv(active_watchlist, run_dir / "watchlist_active.csv")
         atomic_write_csv(new_transitions, run_dir / "state_transitions.csv")
 
+        research = publish_research(
+            universe, signals, expected, self.config.data, self.cache_dir, run_dir, coverage_valid
+        )
         report = self._build_report(
             expected,
             universe,
@@ -238,6 +242,7 @@ class DailyScanner:
             reference_audit,
             time.monotonic() - started,
         )
+        report["research"] = research
         atomic_write_json(report, run_dir / "coverage_report.json")
         atomic_write_json(
             {
@@ -340,7 +345,8 @@ class DailyScanner:
             self.universe_cache.write(frame, source, expected)
             return frame, source, ""
         except Exception as exc:
-            if not cached.frame.empty:
+            if (not cached.frame.empty and cached.metadata.get("as_of", "") <= expected.isoformat()
+                    and len(cached.frame) >= self.config.data.min_universe_size):
                 warning = f"Universe refresh failed; using stale cache: {type(exc).__name__}: {exc}"
                 LOGGER.warning(warning)
                 return cached.frame, str(cached.metadata.get("source", "stale_cache")), warning
@@ -387,7 +393,6 @@ class DailyScanner:
         else:
             try:
                 context = market_context or {}
-                cached_source = str(cached.metadata.get("source", ""))
                 incremental = not cached.frame.empty and not self.config.data.force_refresh
                 fetch_start = self.config.data.start_date
                 if incremental:
@@ -625,7 +630,7 @@ class DailyScanner:
                                     "error": "",
                                 }
                             )
-                            failure_streak = 0
+                            failure_streak = 0 if summary["fund_flow_is_current"] else failure_streak + 1
                         except Exception as exc:
                             failure_streak += 1
                             statuses.append(
@@ -646,8 +651,8 @@ class DailyScanner:
                     "Fund-flow progress %d/%d, ok=%d, failed=%d, elapsed=%.1f min, ETA=%.1f min",
                     attempted,
                     len(candidates),
-                    len(feature_rows),
-                    sum(row["status"] == "failed" for row in statuses),
+                    sum(row["status"] == "ok" for row in statuses),
+                    sum(row["status"] != "ok" for row in statuses),
                     elapsed_seconds / 60,
                     eta_seconds / 60,
                 )
@@ -786,8 +791,6 @@ class DailyScanner:
             if not cached.empty:
                 return cached, "stale_fund_flow_cache"
             raise
-        finally:
-            time.sleep(self.config.data.fund_flow_request_pause_seconds)
 
     def _build_report(
         self,
@@ -825,7 +828,7 @@ class DailyScanner:
         )
         coverage = len(indicators) / len(universe) * 100 if len(universe) else 0.0
         if not coverage_valid:
-            assessment = "数据覆盖率低于90%，应先排查抓取失败，不能据此判断策略或市场。"
+            assessment = "数据覆盖率不足，应先排查抓取失败，不能据此判断策略或市场。"
         elif candidate_rate < 0.2:
             assessment = "候选率低于0.2%。先看筛选漏斗：主要卡在阶段评分通常表示阈值偏严；大量股票卡在低位、平台或筹码峰结构，才更可能是当日匹配度低。"
         elif candidate_rate < 1.0:
@@ -854,7 +857,7 @@ class DailyScanner:
             },
             "data_policy": {
                 "stock_adjustment": "forward_adjusted_fqt_1",
-                "history_sources": "baostock_qfq_primary,tencent_qfq_secondary,eastmoney_qfq_fallback",
+                "history_sources": "eastmoney_qfq_primary,tencent_qfq_secondary,baostock_qfq_fallback",
                 "baostock_turnover": "provider_reported_historical_turnover",
                 "tencent_turnover": "inferred_from_same_quote_float_volume_basis",
                 "tencent_amount": "estimated_from_ohlc_typical_price_and_volume",

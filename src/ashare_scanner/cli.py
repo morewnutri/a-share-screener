@@ -43,6 +43,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="Publish morphology results without waiting for optional fund-flow enrichment",
     )
 
+    run_parser.add_argument(
+        "--no-research", action="store_true", help="Skip Eastmoney brokerage report ranking"
+    )
+
     backtest_parser = subparsers.add_parser("backtest", help="Backtest using cached histories")
     backtest_parser.add_argument("--start", required=True, help="YYYY-MM-DD")
     backtest_parser.add_argument("--end", required=True, help="YYYY-MM-DD")
@@ -60,6 +64,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     config = load_config(Path(args.config))
     if args.command == "run":
+        if args.no_research:
+            config = replace(config, data=replace(config.data, research_enabled=False))
         if args.no_fund_flow:
             config = replace(
                 config,

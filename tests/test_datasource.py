@@ -99,7 +99,7 @@ def test_tencent_kline_parser_infers_historical_turnover_from_quote():
     assert frame.loc[1, "code"] == "603893"
 
 
-def test_stock_history_prefers_tencent_qfq_endpoint():
+def test_empty_eastmoney_history_falls_back_to_tencent_qfq():
     class FakeTencentHttp:
         def __init__(self):
             self.url = ""

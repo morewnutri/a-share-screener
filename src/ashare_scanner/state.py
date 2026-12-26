@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 
 from .cache import atomic_write_csv
-from .calendar import session_offset, sessions_between
+from .calendar import sessions_between, watchlist_expiry
 
 
 ACTIVE_STATES = {"SETUP", "TRIGGER", "RETEST"}
@@ -100,6 +100,13 @@ def update_watchlist(
         record = dict(old)
         record["code"] = code
 
+        if old_state in ACTIVE_STATES:
+            last_evaluated = date.fromisoformat(str(old["last_evaluated_date"]))
+            record["age_sessions"] = int(old["age_sessions"]) + sessions_between(
+                last_evaluated, expected
+            )
+            record["last_evaluated_date"] = today
+
         if signal_item:
             row = signal_item["row"]
             signal_names = sorted(signal_item["signals"])
@@ -110,6 +117,8 @@ def update_watchlist(
             if old_state not in ACTIVE_STATES:
                 record["first_seen_date"] = today
                 record["age_sessions"] = 0
+                record["trigger_date"] = ""
+                record["trigger_price"] = np.nan
             record.update(
                 {
                     "name": row.get("name", old.get("name", "")),
@@ -121,38 +130,32 @@ def update_watchlist(
                     "score_total": row.get("score_total", np.nan),
                     "close": row.get("close", np.nan),
                     "resistance_price": row.get(
-                        "rebound_base_high",
+                        "adaptive_base_high",
                         row.get("base_high_20_pre3", np.nan),
                     ),
                     "support_price": row.get("chip_peak_price", np.nan),
-                    "expires_date": session_offset(expected, ttl_sessions).isoformat(),
+                    "expires_date": watchlist_expiry(expected, ttl_sessions),
                 }
             )
             if desired_state == "TRIGGER":
                 record["trigger_date"] = today
                 record["trigger_price"] = row.get("close", np.nan)
-        elif old:
+        elif old_state in ACTIVE_STATES:
+            last_signal = date.fromisoformat(str(old["last_signal_date"]))
+            record["expires_date"] = watchlist_expiry(last_signal, ttl_sessions)
+            if sessions_between(last_signal, expected) > ttl_sessions:
+                record["state"] = "EXPIRED"
             record["signals"] = ""
             if market_row:
                 record["data_status"] = "ok"
                 record["close"] = market_row.get("close", record.get("close", np.nan))
                 support = float(record.get("support_price", np.nan))
                 close = float(market_row.get("close", np.nan))
-                if np.isfinite(support) and np.isfinite(close) and close < support * 0.98:
+                if (record["state"] != "EXPIRED" and np.isfinite(support)
+                        and np.isfinite(close) and close < support * 0.98):
                     record["state"] = "INVALID"
-                elif str(record.get("expires_date", "")) < today:
-                    record["state"] = "EXPIRED"
             else:
                 record["data_status"] = "missing_today"
-
-            last_evaluated = str(record.get("last_evaluated_date", ""))
-            if last_evaluated and last_evaluated != today:
-                try:
-                    elapsed = sessions_between(date.fromisoformat(last_evaluated), expected)
-                    record["age_sessions"] = int(record.get("age_sessions", 0)) + elapsed
-                except ValueError:
-                    pass
-            record["last_evaluated_date"] = today
 
         new_state = str(record.get("state", ""))
         if new_state and new_state != old_state:

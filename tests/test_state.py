@@ -45,3 +45,30 @@ def test_empty_watchlist_csv_keeps_headers(tmp_path):
     saved = pd.read_csv(tmp_path / "state" / "watchlist.csv")
     assert {"code", "name", "state", "signals"}.issubset(saved.columns)
     assert saved.empty
+
+
+def test_unknown_expiry_does_not_crash_or_expire_early(tmp_path):
+    from ashare_scanner.calendar import get_calendar
+
+    row = pd.DataFrame([dict(code="000001", name="A", close=10, score_total=77)])
+    signals = {"chip_base_ready": row}
+    first, last = get_calendar().sessions[-2:].date
+    _, active, _ = update_watchlist(tmp_path, signals, row, first, 12)
+    assert active.iloc[0].expires_date == ""
+    _, active, _ = update_watchlist(tmp_path, {}, row, last, 12)
+    assert active.iloc[0].age_sessions == 1
+    assert active.iloc[0].state == "SETUP"
+
+
+def test_year_end_watchlist_renews_and_expires_after_ttl_even_if_quote_missing(tmp_path):
+    row = pd.DataFrame([dict(code="000001", name="A", close=10, score_total=77)])
+    signals = {"chip_base_ready": row}
+    _, active, _ = update_watchlist(tmp_path, signals, row, date(2026, 12, 25), 12)
+    assert active.iloc[0].expires_date == "2027-01-13"
+    _, active, _ = update_watchlist(tmp_path, signals, row, date(2026, 12, 28), 12)
+    assert active.iloc[0].age_sessions == 1
+    assert active.iloc[0].expires_date == "2027-01-14"
+    _, active, _ = update_watchlist(tmp_path, {}, row, date(2027, 1, 14), 12)
+    assert len(active) == 1
+    _, active, changes = update_watchlist(tmp_path, {}, pd.DataFrame(), date(2027, 1, 15), 12)
+    assert active.empty and changes.iloc[0].to_state == "EXPIRED"

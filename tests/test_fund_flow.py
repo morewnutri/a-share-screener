@@ -190,3 +190,26 @@ def test_fund_flow_candidate_cap_balances_signal_lists():
     )
     assert total == 6
     assert selected["code"].tolist() == ["000001", "600001", "000002", "600002"]
+
+
+def test_stale_flow_does_not_break_ties_or_fabricate_missing_amounts():
+    frame = pd.DataFrame([
+        dict(code="000001", score=80),
+        dict(code="000002", score=80, fund_flow_available=1, fund_flow_is_current=0,
+             fund_flow_strength_score=95, main_net_inflow_5d_amount=1000),
+    ])
+    ranked = rank_signal_by_fund_flow(frame, "score")
+    assert ranked.code.tolist() == ["000001", "000002"]
+    assert pd.isna(ranked.iloc[0].main_net_inflow_5d_amount)
+    assert ranked.selection_evidence_coverage_pct.tolist() == [50, 50]
+
+
+def test_missing_participant_day_is_not_replaced_by_an_older_day():
+    from ashare_scanner.fund_flow import PARTICIPANT_AMOUNT_COLUMNS
+
+    frame = pd.DataFrame({"date": pd.bdate_range(end="2026-12-25", periods=22),
+                          "main_net_inflow_amount": 1.0})
+    for col in PARTICIPANT_AMOUNT_COLUMNS:
+        frame[col] = 1.0
+    frame.loc[21, "small_net_inflow_amount"] = float("nan")
+    assert summarize_fund_flow(frame, date(2026, 12, 25))["participant_structure_available"] == 0

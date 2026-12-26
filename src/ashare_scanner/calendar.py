@@ -4,16 +4,35 @@ from datetime import date, datetime, time, timedelta
 from functools import lru_cache
 from zoneinfo import ZoneInfo
 
-import exchange_calendars as xcals
+from exchange_calendars.errors import RequestedSessionOutOfBounds
+from exchange_calendars.exchange_calendar_xshg import XSHGExchangeCalendar
 import pandas as pd
 
 
 SHANGHAI_TZ = ZoneInfo("Asia/Shanghai")
 
 
+# https://www.sse.com.cn/disclosure/dealinstruc/closed/c/c_20261224_10842072.shtml
+# Weekends (including adjusted working weekends) are already excluded by XSHG.
+class ShanghaiCalendar(XSHGExchangeCalendar):
+    @classmethod
+    def precomputed_holidays(cls):
+        holidays = pd.DatetimeIndex(super().precomputed_holidays())
+        if holidays.max().year >= 2027:
+            return holidays
+        return holidays.union(pd.to_datetime([
+            "2027-01-01",
+            "2027-02-05", "2027-02-08", "2027-02-09", "2027-02-10",
+            "2027-02-11", "2027-02-12", "2027-04-05",
+            "2027-05-03", "2027-05-04", "2027-05-05",
+            "2027-06-09", "2027-09-15",
+            "2027-10-01", "2027-10-04", "2027-10-05", "2027-10-06", "2027-10-07",
+        ]))
+
+
 @lru_cache(maxsize=1)
 def get_calendar():
-    return xcals.get_calendar("XSHG")
+    return ShanghaiCalendar(end=ShanghaiCalendar.bound_max())
 
 
 def _session_date(value: pd.Timestamp) -> date:
@@ -33,6 +52,11 @@ def expected_complete_session(
 
     calendar = get_calendar()
     today = pd.Timestamp(now.date())
+    if today > calendar.last_session:
+        raise ValueError(
+            f"XSHG calendar ends at {calendar.last_session.date()}. "
+            "Update exchange-calendars or the published SSE holiday schedule."
+        )
     cutoff = datetime.combine(
         now.date(),
         time(15, 0),
@@ -57,6 +81,18 @@ def session_offset(session: date, count: int) -> date:
     return _session_date(current)
 
 
+@lru_cache(maxsize=512)
+def watchlist_expiry(session: date, ttl: int) -> str:
+    """Leave future dates pending if the exchange schedule is not yet known."""
+    try:
+        return session_offset(session, ttl).isoformat()
+    except RequestedSessionOutOfBounds:
+        if ttl < 0:
+            raise
+        return ""
+
+
+@lru_cache(maxsize=2048)
 def sessions_between(start: date, end: date) -> int:
     if end <= start:
         return 0

@@ -424,12 +424,15 @@ def compute_indicators(
     )
     frame["adaptive_trend_votes"] = trend_votes
     frame["adaptive_ready_price_action"] = (
-        (frame["adaptive_base_offset"] <= 8)
+        (frame["adaptive_base_offset"] < 8)
         & frame["distance_from_adaptive_base_high_pct"].between(-12, 22, inclusive="both")
         & (frame["return_20d_pct"] <= 35)
     ).astype(int)
     frame["adaptive_launch_price_action"] = (
-        (frame["adaptive_base_offset"] <= 10)
+        (frame["adaptive_base_offset"] < 8)
+        & (frame["return_5d_pct"] >= 3)
+        & (frame["close"] > frame["ma5"])
+        & (frame["ma5_slope_3_pct"] > 0)
         & frame["distance_from_adaptive_base_high_pct"].between(-6, 55, inclusive="both")
         & frame["return_20d_pct"].between(-2, 60, inclusive="both")
         & (trend_votes >= 3)
@@ -437,7 +440,7 @@ def compute_indicators(
     frame["adaptive_rebound_price_action"] = (
         frame["adaptive_base_offset"].between(8, 30, inclusive="both")
         & frame["distance_from_adaptive_base_high_pct"].between(-12, 85, inclusive="both")
-        & frame["return_20d_pct"].between(-5, 75, inclusive="both")
+        & (frame["return_20d_pct"] > 0)
         & (trend_votes >= 2)
     ).astype(int)
     frame = frame.copy()
@@ -525,7 +528,7 @@ def compute_indicators(
     ).replace(0, np.nan)
     frame["one_price_limit"] = (
         np.isclose(frame["high"], frame["low"], rtol=0, atol=0.001)
-        & (frame["pct_chg"] >= 9.5)
+        & (frame["pct_chg"].abs() >= 9.5)
     ).astype(int)
     if not include_chips:
         return frame

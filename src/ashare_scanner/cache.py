@@ -10,8 +10,8 @@ from typing import Any
 import pandas as pd
 
 
-HISTORY_SCHEMA_VERSION = 4
-UNIVERSE_SCHEMA_VERSION = 2
+HISTORY_SCHEMA_VERSION = 5  # stock volume is always in shares
+UNIVERSE_SCHEMA_VERSION = 3
 
 
 def _atomic_csv(frame: pd.DataFrame, path: Path) -> None:
@@ -54,7 +54,7 @@ class HistoryCache:
             metadata = json.loads(meta_path.read_text(encoding="utf-8"))
             expected_fqt = self.fqt if source_kind == "stock" else 0
             compatible = (
-                metadata.get("schema_version") == HISTORY_SCHEMA_VERSION
+                metadata.get("schema_version") in (4, HISTORY_SCHEMA_VERSION)
                 and metadata.get("source_kind") == source_kind
                 and metadata.get("source", "").startswith(
                     ("eastmoney:", "tencent:", "baostock:")
@@ -65,6 +65,10 @@ class HistoryCache:
             if not compatible:
                 return CacheRead(pd.DataFrame(), metadata, False, "incompatible_metadata")
             frame = pd.read_csv(csv_path, dtype={"code": str}, parse_dates=["date"])
+            # Retain same-day caches from 0.4.0, including interrupted Colab runs.
+            if (source_kind == "stock" and metadata["schema_version"] == 4
+                    and metadata["source"].startswith(("eastmoney:", "tencent:"))):
+                frame["volume"] *= 100
             frame = frame[frame["date"].dt.date <= expected].copy()
             if frame.empty:
                 return CacheRead(frame, metadata, False, "empty")

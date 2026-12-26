@@ -198,11 +198,9 @@ def _print_reference_audit(run_dir: Path) -> None:
         )
     view = audit.copy()
     if "closest_signal" in view:
-        view["closest_signal"] = view["closest_signal"].map(SIGNAL_LABELS).fillna(
-            view["closest_signal"]
-        )
+        view["closest_signal"] = view["closest_signal"].map(lambda v: SIGNAL_LABELS.get(v, v))
     if "failed_at" in view:
-        view["failed_at"] = view["failed_at"].map(STEP_LABELS).fillna(view["failed_at"])
+        view["failed_at"] = view["failed_at"].map(lambda v: STEP_LABELS.get(v, v))
     _print_table(view, REFERENCE_COLUMNS, REFERENCE_RENAMES)
 
 
@@ -272,6 +270,9 @@ def print_run_summary(run_dir: str | Path, top_n: int = 20) -> None:
         f"机构结构有效{fund_flow.get('participant_structure_count', 0)}只 | "
         f"机构偏强{fund_flow.get('institutional_preferred_count', 0)}只"
     )
+    if fund_flow.get("stopped_reason"):
+        print(f"资金流已停止（{fund_flow['stopped_reason']}），"
+              f"实际尝试 {fund_flow.get('attempted_candidate_count', 0)} 只，缺失项按中性分处理。")
     if weights:
         print(
             "综合排序权重: "
@@ -302,6 +303,26 @@ def print_run_summary(run_dir: str | Path, top_n: int = 20) -> None:
             print("无符合条件股票。CSV 只有表头属于正常结果，不代表保存失败。")
         else:
             _print_table(frame.head(top_n), RESULT_COLUMNS, RESULT_RENAMES)
+
+    research = report.get("research", {})
+    if research.get("status") == "ok":
+        print(f"\n[东方财富个股研报] {research['start']} 至 {research['end']}，"
+              f"股票池中有研报 {research['with_reports']}/{research['stocks']} 只")
+        columns = {
+            "rank": "池内排名", "code": "代码", "name": "名称", "reports_365d": "365天篇数",
+            "brokers_365d": "券商数", "reports_90d": "90天篇数", "reports_30d": "30天篇数",
+            "buy_reports_365d": "买入篇数", "buy_brokers_365d": "买入券商数",
+            "overweight_reports_365d": "增持篇数", "unrated_reports_365d": "无评级",
+            "weighted_brokers": "加权券商数", "last_report_date": "最新研报",
+        }
+        for file, title in (("research_rank", "股票池"), ("research_candidates", "形态候选")):
+            frame = _read_csv(run_dir / f"{file}.csv")
+            positive = frame[frame["reports_365d"] > 0]
+            print(f"[{title}研报榜] 有研报 {len(positive)} 只")
+            if not positive.empty:
+                _print_table(positive.head(top_n), list(columns), columns)
+    elif research.get("status") == "unavailable":
+        print(f"\n[研报榜不可用] {research['error']}，不将缺失记为零篇。")
 
     funnel = _read_csv(run_dir / "screening_funnel.csv")
     if not funnel.empty:

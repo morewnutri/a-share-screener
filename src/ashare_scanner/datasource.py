@@ -239,13 +239,20 @@ class EastmoneyDataSource:
                     referer="https://finance.sina.com.cn/",
                     encoding="gbk",
                 )
+                if "hq_str_" not in text:
+                    raise ValueError("missing Sina quote records")
                 rows.extend(self._parse_sina_quotes(text))
             except Exception as exc:
                 failures.append(f"batch {start // batch_size + 1}: {type(exc).__name__}: {exc}")
             time.sleep(0.05)
-        if not rows:
-            raise RuntimeError("all Sina quote batches were empty: " + " | ".join(failures[:5]))
-        return pd.DataFrame(rows).drop_duplicates("code").reset_index(drop=True)
+        if failures or not rows:
+            raise RuntimeError("incomplete Sina quote batches: " + " | ".join(failures[:5]))
+        frame = pd.DataFrame(rows).drop_duplicates("code")
+        # Sina also returns old delisted symbols. A pre-open snapshot may have
+        # zero activity everywhere, in which case defer validation to daily bars.
+        if (frame["amount"] > 0).mean() >= 0.90:
+            frame = frame[frame["amount"] > 0]
+        return frame.reset_index(drop=True)
 
     @staticmethod
     def _parse_sina_quotes(text: str) -> list[dict[str, Any]]:
@@ -408,7 +415,8 @@ class EastmoneyDataSource:
 
         frame["turnover"] = frame["volume"] / float_volume_units * 100
         typical_price = (frame["open"] + frame["high"] + frame["low"] + frame["close"]) / 4
-        frame["amount"] = frame["volume"] * 100 * typical_price
+        frame["volume"] *= 100  # lots -> shares, consistent with BaoStock
+        frame["amount"] = frame["volume"] * typical_price
         previous_close = frame["close"].shift(1)
         frame["pct_chg"] = frame["close"].pct_change(fill_method=None) * 100
         frame["chg"] = frame["close"].diff()
@@ -489,6 +497,10 @@ class EastmoneyDataSource:
                 if not data:
                     raise RuntimeError("empty history payload")
                 frame = self._parse_klines(data.get("klines") or [], code)
+                if frame.empty:
+                    raise RuntimeError("empty Eastmoney K-lines")
+                if fqt == 1:
+                    frame["volume"] *= 100  # stock lots -> shares
                 return frame, f"eastmoney:{host}"
             except Exception as exc:
                 errors.append(f"{host}: {type(exc).__name__}: {exc}")

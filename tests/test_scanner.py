@@ -27,6 +27,8 @@ def test_daily_scanner_runs_end_to_end_from_fresh_cache(tmp_path, trending_histo
         min_history_bars=150,
         max_workers=2,
         min_universe_size=2,
+        fund_flow_enabled=False,
+        research_enabled=False,
     )
     config = AppConfig(
         data_dir=str(tmp_path),
@@ -177,3 +179,45 @@ def test_fund_flow_failures_stop_early_without_dropping_candidates(tmp_path):
     assert metadata["attempted_candidate_count"] == 2
     assert len(status) == 2
     assert all(len(ranked[signal]) == 1 for signal in signals)
+
+
+def test_december_scan_finishes_with_active_signal_when_optional_sources_fail(
+    tmp_path, trending_history, monkeypatch
+):
+    from ashare_scanner import research
+
+    expected = date(2026, 12, 25)
+    scanner = DailyScanner(AppConfig(data=DataConfig(
+        min_universe_size=1, fund_flow_request_pause_seconds=0
+    )), tmp_path)
+    history = trending_history.copy()
+    history["date"] = pd.bdate_range(end=expected, periods=len(history))
+    scanner.history_cache.write("benchmark_1.000300", history, "eastmoney:test", "benchmark", expected)
+    frame = pd.DataFrame([{"code": "000001", "name": "A"}])
+    scanner.universe_cache.write(frame, "test", expected)
+    snapshot = dict(code="000001", name="A", date=expected, bars=240, close=10,
+                    amount_ma20_prev=1e8, one_price_limit=0, position_250=0.2,
+                    base_high_20_pre3=10, base_position_120_pre3=0.2,
+                    base_width_20_pre3_pct=10, base_return_20_pre3_pct=1,
+                    chip_peak_price=10, chip_model_coverage_pct=95, chip_peak_distance_pct=0,
+                    chip_peak_band_share_pct=50, chip_70_width_pct=10, chip_low_zone_share_pct=75,
+                    chip_peak_position=0.1, chip_peak_dominance=3, chip_significant_peak_count=1,
+                    return_5d_pct=0, return_10d_pct=0, return_20d_pct=1, return_60d_pct=1,
+                    distribution_day_count_5=0, breakout_failed_fast=0, breakout_stall_distribution=0)
+    monkeypatch.setattr(scanner, "_process_stock", lambda *args: (
+        dict(code="000001", name="A", status="ok", source="test", error="", last_date=str(expected)),
+        snapshot,
+    ))
+
+    def offline(*args, **kwargs):
+        raise TimeoutError("offline")
+
+    monkeypatch.setattr(scanner, "_get_stock_fund_flow", offline)
+    monkeypatch.setattr(research, "load_reports", offline)
+    run = scanner.run(datetime(2026, 12, 26))
+    report = json.loads((run / "coverage_report.json").read_text())
+    assert report["research"]["status"] == "unavailable"
+    assert report["fund_flow"]["status_counts"] == {"failed": 1}
+    assert report["signals"]["chip_base_ready"] == 1
+    assert pd.read_csv(run / "watchlist_active.csv").iloc[0].expires_date == "2027-01-13"
+    assert json.loads((tmp_path / "latest_run.json").read_text())["latest_complete_session"] == str(expected)

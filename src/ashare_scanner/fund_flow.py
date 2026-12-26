@@ -166,15 +166,20 @@ def summarize_fund_flow(history: pd.DataFrame, expected: date) -> dict:
         2,
     )
 
-    participant_frame = frame.dropna(subset=list(PARTICIPANT_AMOUNT_COLUMNS)).copy()
-    participant_available = len(participant_frame) >= max(FUND_FLOW_WINDOWS)
+    # Do not backfill gaps in the latest 20 rows with older observations.
+    participant_frame = frame.tail(20).copy()
+    participant_available = (
+        len(participant_frame) == max(FUND_FLOW_WINDOWS)
+        and participant_frame[list(PARTICIPANT_AMOUNT_COLUMNS)].notna().all().all()
+    )
     result["participant_structure_available"] = int(participant_available)
     dominance_scores: dict[int, float] = {}
     for window in FUND_FLOW_WINDOWS:
         institutional_amount = np.nan
         retail_amount = np.nan
         dominance_score = np.nan
-        if len(participant_frame) >= window:
+        if (len(participant_frame) >= window
+                and participant_frame.tail(window)[list(PARTICIPANT_AMOUNT_COLUMNS)].notna().all().all()):
             tail = participant_frame.tail(window)
             institutional_amount = float(
                 (tail["large_net_inflow_amount"] + tail["super_large_net_inflow_amount"]).sum()
@@ -290,10 +295,9 @@ def rank_signal_by_fund_flow(
         "fund_flow_is_current": 0,
         "fund_flow_all_windows_positive": 0,
         "fund_flow_positive_window_count": 0,
-        "fund_flow_strength_score": 50.0,
+        "fund_flow_strength_score": np.nan,
         "participant_structure_available": 0,
-        "institutional_dominance_score": 50.0,
-        **{f"main_net_inflow_{window}d_amount": 0.0 for window in FUND_FLOW_WINDOWS},
+        "institutional_dominance_score": np.nan,
     }
     for column, default in numeric_defaults.items():
         if column not in result:
@@ -301,8 +305,11 @@ def rank_signal_by_fund_flow(
         result[column] = pd.to_numeric(result[column], errors="coerce").fillna(default)
     model_values = pd.to_numeric(result[model_score], errors="coerce").fillna(0).clip(0, 100)
     fund_current = result["fund_flow_is_current"] >= 1
-    fund_available = result["fund_flow_available"] >= 1
-    participant_available = result["participant_structure_available"] >= 1
+    fund_available = (result["fund_flow_available"] >= 1) & result["fund_flow_strength_score"].notna()
+    participant_available = (
+        (result["participant_structure_available"] >= 1)
+        & result["institutional_dominance_score"].notna()
+    )
     fund_score = result["fund_flow_strength_score"].where(
         fund_current & fund_available,
         50.0,
@@ -328,12 +335,11 @@ def rank_signal_by_fund_flow(
         "final_selection_score",
         "selection_evidence_coverage_pct",
         model_score,
-        "fund_flow_strength_score",
-        "institutional_dominance_score",
     ]
     result = result.sort_values(
         sort_columns,
         ascending=[False] * len(sort_columns),
+        kind="stable",
     ).reset_index(drop=True)
     result["rank"] = np.arange(1, len(result) + 1)
     return result

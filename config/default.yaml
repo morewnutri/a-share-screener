@@ -17,6 +17,8 @@ data:
   benchmark_secid: "1.000300"
   benchmark_name: "CSI300"
   force_refresh: false
+  research_enabled: true
+  research_timeout_seconds: 600
   fund_flow_enabled: true
   fund_flow_max_workers: 2
   fund_flow_max_candidates: 120

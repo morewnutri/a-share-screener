@@ -137,7 +137,11 @@ def test_visible_peak_with_moderate_width_is_not_overfiltered():
     row["chip_peak_position"] = 0.76
     row["chip_peak_band_share_pct"] = 13.0
     row["chip_low_zone_share_pct"] = 28.0
-    _, signals = apply_strategies(pd.DataFrame([row]), DataConfig(), StrategyConfig())
+    _, default = apply_strategies(pd.DataFrame([row]), DataConfig(), StrategyConfig())
+    assert default["chip_base_launch"].empty
+    _, signals = apply_strategies(
+        pd.DataFrame([row]), DataConfig(), StrategyConfig(chip_min_low_zone_share_pct=28)
+    )
     assert signals["chip_base_launch"]["code"].tolist() == ["000001"]
 
 
@@ -164,7 +168,7 @@ def test_strong_visible_peak_can_offset_moderately_wide_cost_band():
     assert signals["chip_base_launch"]["code"].tolist() == ["000001"]
 
 
-def test_five_day_turn_up_confirms_old_platform_rebound():
+def test_five_day_turn_up_cannot_bypass_old_platform_or_negative_twenty_day_return():
     row = _row("000001", True)
     row.update(
         {
@@ -187,6 +191,12 @@ def test_five_day_turn_up_confirms_old_platform_rebound():
     )
     _, signals = apply_strategies(pd.DataFrame([row]), DataConfig(), StrategyConfig())
     assert signals["chip_base_ready"].empty
+    assert signals["chip_base_rebound"].empty
+    row["adaptive_rebound_price_action"] = 1
+    _, signals = apply_strategies(pd.DataFrame([row]), DataConfig(), StrategyConfig())
+    assert signals["chip_base_rebound"].empty
+    row["return_20d_pct"] = 8.0
+    _, signals = apply_strategies(pd.DataFrame([row]), DataConfig(), StrategyConfig())
     assert signals["chip_base_rebound"]["code"].tolist() == ["000001"]
 
 
@@ -200,3 +210,35 @@ def test_scores_are_capped_and_funnel_matches_outputs():
     final_counts = funnel.groupby("signal").tail(1).set_index("signal")["remaining_count"]
     for signal, selected in signals.items():
         assert final_counts[signal] == len(selected)
+
+
+def test_threshold_edges_do_not_double_count_context():
+    row = dict(_row("000001", False), pre_base_decline_60_pct=-12,
+               base_drawdown_from_120_high_pct=-20, base_position_120_pre3=0.89)
+    scored, _ = apply_strategies(pd.DataFrame([row]), DataConfig(), StrategyConfig())
+    assert scored.iloc[0].chip_score_context == 10
+
+
+def test_price_and_risk_filters_are_not_just_score_bonuses():
+    cases = [
+        dict(distribution_day_count_5=3), dict(distribution_day_count_5=4),
+        dict(breakout_stall_distribution=1), dict(breakout_failed_fast=1),
+        dict(adaptive_ready_price_action=0), dict(adaptive_base_offset=8),
+    ]
+    frame = pd.DataFrame([
+        {**_row(str(i), False), "adaptive_ready_price_action": 1,
+         "adaptive_base_offset": 3, **case} for i, case in enumerate(cases)
+    ])
+    _, signals = apply_strategies(frame, DataConfig(), StrategyConfig())
+    assert signals["chip_base_ready"].code.tolist() == ["0"]
+
+
+def test_ready_stock_uses_its_own_score_and_eight_day_boundary_is_exclusive():
+    a = dict(_row("000001", False), adaptive_trend_votes=5, vol_ratio_20=2,
+             adaptive_base_offset=3, return_20d_pct=2, adaptive_rebound_price_action=0)
+    b = dict(_row("000002", True), adaptive_trend_votes=4, adaptive_base_offset=8,
+             adaptive_rebound_price_action=1, return_20d_pct=6)
+    scored, signals = apply_strategies(pd.DataFrame([a, b]), DataConfig(), StrategyConfig())
+    assert scored.iloc[0].score_total == scored.iloc[0].chip_base_ready_score
+    assert signals["chip_base_launch"].empty
+    assert signals["chip_base_rebound"].code.tolist() == ["000002"]
